@@ -1,0 +1,4 @@
+/.build/
+/.omo/
+/dist/
+.DS_Store

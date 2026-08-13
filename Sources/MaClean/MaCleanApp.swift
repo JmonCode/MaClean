@@ -15,6 +15,7 @@ final class CleanupModel: ObservableObject {
     @Published var systemUsage: SystemUsage
     private var previousCPUTicks: CPUTicks?
     private var applicationCacheSizes: [String: Int64] = [:]
+    private var isRefreshingLiveData = false
 
     init() {
         let snapshot = Scanner.systemUsage(previousCPU: nil)
@@ -32,18 +33,24 @@ final class CleanupModel: ObservableObject {
         if completionMessage == nil { needsFullDiskAccess = false }
         isScanning = true
         message = "정리할 항목을 찾는 중입니다"
-        processes = Scanner.runningApplications()
+        panelErrors = [:]
         selected.removeAll()
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Scanner.scanDisk()
+            let processUsage = Scanner.processUsageByPID()
             DispatchQueue.main.async {
                 self.junk = result.junk
                 self.applications = result.applications
                 self.applicationCacheSizes = result.applicationCacheSizes
-                self.processes = Scanner.runningApplications(applicationCacheSizes: self.applicationCacheSizes)
+                self.processes = Scanner.runningApplications(
+                    applicationCacheSizes: self.applicationCacheSizes,
+                    usage: processUsage
+                )
                 self.panelErrors = result.errors
                 self.isScanning = false
-                self.message = completionMessage ?? "스캔 완료 · 삭제할 항목을 직접 선택하세요"
+                self.message = completionMessage ?? (result.errors.isEmpty
+                    ? "스캔 완료 · 삭제할 항목을 직접 선택하세요"
+                    : "일부 항목은 측정하지 못했습니다 · 패널 경고를 확인하세요")
             }
         }
     }
@@ -54,12 +61,25 @@ final class CleanupModel: ObservableObject {
     }
 
     func refreshLiveData() {
-        let snapshot = Scanner.systemUsage(previousCPU: previousCPUTicks)
-        systemUsage = snapshot.usage
-        previousCPUTicks = snapshot.cpuTicks
-        processes = Scanner.runningApplications(applicationCacheSizes: applicationCacheSizes)
-        let activeProcesses = Set(processes.map(\.id))
-        selected = selected.filter { !$0.hasPrefix("process:") || activeProcesses.contains($0) }
+        guard !isRefreshingLiveData else { return }
+        isRefreshingLiveData = true
+        let previousCPUTicks = previousCPUTicks
+        let applicationCacheSizes = applicationCacheSizes
+        DispatchQueue.global(qos: .utility).async {
+            let snapshot = Scanner.systemUsage(previousCPU: previousCPUTicks)
+            let processUsage = Scanner.processUsageByPID()
+            DispatchQueue.main.async {
+                self.systemUsage = snapshot.usage
+                self.previousCPUTicks = snapshot.cpuTicks
+                self.processes = Scanner.runningApplications(
+                    applicationCacheSizes: applicationCacheSizes,
+                    usage: processUsage
+                )
+                let activeProcesses = Set(self.processes.map(\.id))
+                self.selected = self.selected.filter { !$0.hasPrefix("process:") || activeProcesses.contains($0) }
+                self.isRefreshingLiveData = false
+            }
+        }
     }
 
     func clean(_ kind: ItemKind) {
@@ -110,7 +130,6 @@ enum PixelTheme {
     static let skyLight = Color(red: 0.61, green: 0.92, blue: 0.98)
     static let lavender = Color(red: 0.71, green: 0.54, blue: 0.95)
     static let mint = Color(red: 0.53, green: 0.85, blue: 0.69)
-    static let cream = Color(red: 1.00, green: 0.95, blue: 0.85)
     static let paper = Color(red: 0.96, green: 0.98, blue: 1.00)
     static let shadow = Color(red: 0.13, green: 0.15, blue: 0.40)
     static let blue = Color(red: 0.15, green: 0.46, blue: 0.85)
@@ -147,14 +166,14 @@ enum PixelTheme {
     static let menuBarIconSize: CGFloat = 18
     static let rowHeight: CGFloat = 34
     static let dividerIndent: CGFloat = 42
-    static let windowMinWidth: CGFloat = 960
+    static let windowMinWidth: CGFloat = 720
     static let windowMinHeight: CGFloat = 620
     static let windowWidth: CGFloat = 1180
     static let windowHeight: CGFloat = 760
     static let memoryHUDWidth: CGFloat = 760
     static let memoryHUDHeight: CGFloat = 620
     static let panelMinWidth: CGFloat = 280
-    static let meterSegments = 6.0
+    static let workspaceRegularMinWidth: CGFloat = 897
 
     static let disabledAlpha = 0.45
     static let trackAlpha = 0.18
@@ -164,7 +183,6 @@ enum PixelTheme {
     static let detailAlpha = 0.78
     static let statAlpha = 0.84
     static let sceneryAlpha = 0.22
-    static let scenerySoftAlpha = 0.20
     static let sceneryStrongAlpha = 0.24
 
     static let hudTitle = Font.system(size: 16, weight: .black, design: .monospaced)
@@ -319,6 +337,7 @@ struct ContentView: View {
     @State private var confirmingKind: ItemKind?
     @State private var storageCleanupTarget: CleanupItem?
     @State private var showingMemory = false
+    @State private var compactKind = ItemKind.junk
 
     var body: some View {
         ZStack {
@@ -334,28 +353,17 @@ struct ContentView: View {
 
             VStack(spacing: PixelTheme.spaceM) {
                 summary
-                HStack(alignment: .top, spacing: PixelTheme.spaceM) {
-                    ReviewPanel(
-                        title: "정크 정리", symbol: "doc.badge.clock", items: model.junk,
-                        error: model.panelErrors[.junk], model: model,
-                        actionTitle: "정크 삭제", actionColor: PixelTheme.orange,
-                        onAction: { confirmingKind = .junk }
-                    )
-                    ReviewPanel(
-                        title: "프로세스 정리", symbol: "waveform.path.ecg", items: model.processes,
-                        error: nil, model: model,
-                        actionTitle: "프로세스 종료", actionColor: PixelTheme.yellow,
-                        onAction: { confirmingKind = .process },
-                        onCleanStorage: { storageCleanupTarget = $0 }
-                    )
-                    ReviewPanel(
-                        title: "앱 삭제", symbol: "app.badge", items: model.applications,
-                        error: model.panelErrors[.application], model: model,
-                        actionTitle: "앱 삭제", actionColor: PixelTheme.red,
-                        onAction: { confirmingKind = .application }
-                    )
+                GeometryReader { geometry in
+                    if geometry.size.width < PixelTheme.workspaceRegularMinWidth {
+                        compactWorkspace
+                    } else {
+                        HStack(alignment: .top, spacing: PixelTheme.spaceM) {
+                            reviewPanel(.junk)
+                            reviewPanel(.process)
+                            reviewPanel(.application)
+                        }
+                    }
                 }
-                .frame(maxHeight: .infinity)
                 footer
             }
             .padding(PixelTheme.spaceL * 2)
@@ -404,6 +412,48 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingMemory) {
             MemoryHUD(model: model)
+        }
+    }
+
+    private var compactWorkspace: some View {
+        VStack(spacing: PixelTheme.spaceS) {
+            Picker("정리 종류", selection: $compactKind) {
+                Text("정크 정리").tag(ItemKind.junk)
+                Text("프로세스 정리").tag(ItemKind.process)
+                Text("앱 삭제").tag(ItemKind.application)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityLabel("정리 종류")
+            reviewPanel(compactKind)
+        }
+    }
+
+    @ViewBuilder
+    private func reviewPanel(_ kind: ItemKind) -> some View {
+        switch kind {
+        case .junk:
+            ReviewPanel(
+                title: "정크 정리", symbol: "doc.badge.clock", items: model.junk,
+                error: model.panelErrors[.junk], model: model,
+                actionTitle: "정크 삭제", actionColor: PixelTheme.orange,
+                onAction: { confirmingKind = .junk }
+            )
+        case .process:
+            ReviewPanel(
+                title: "프로세스 정리", symbol: "waveform.path.ecg", items: model.processes,
+                error: nil, model: model,
+                actionTitle: "프로세스 종료", actionColor: PixelTheme.yellow,
+                onAction: { confirmingKind = .process },
+                onCleanStorage: { storageCleanupTarget = $0 }
+            )
+        case .application:
+            ReviewPanel(
+                title: "앱 삭제", symbol: "app.badge", items: model.applications,
+                error: model.panelErrors[.application], model: model,
+                actionTitle: "앱 삭제", actionColor: PixelTheme.red,
+                onAction: { confirmingKind = .application }
+            )
         }
     }
 
@@ -590,28 +640,18 @@ struct MemoryHUD: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var model: CleanupModel
 
-    private var sortedProcesses: [CleanupItem] {
-        model.processes.sorted { ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0) }
-    }
-
     private var usagePercent: Double {
         guard model.systemUsage.totalMemoryBytes > 0 else { return 0 }
         return 100 * Double(model.systemUsage.memoryBytes) / Double(model.systemUsage.totalMemoryBytes)
     }
 
-    private var listedApplicationBytes: Int64 {
-        sortedProcesses.compactMap(\.memoryBytes).reduce(0, +)
-    }
-
-    private var visibleApplicationBytes: Int64 {
-        min(listedApplicationBytes, model.systemUsage.activeMemoryBytes)
-    }
-
-    private var backgroundMemoryBytes: Int64 {
-        max(0, model.systemUsage.activeMemoryBytes - visibleApplicationBytes)
-    }
-
     var body: some View {
+        let processes = model.processes.sorted { ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0) }
+        let listedApplicationBytes = processes.compactMap(\.memoryBytes).reduce(0, +)
+        let visibleApplicationBytes = min(listedApplicationBytes, model.systemUsage.activeMemoryBytes)
+        let backgroundMemoryBytes = max(0, model.systemUsage.activeMemoryBytes - visibleApplicationBytes)
+        let lastProcessID = processes.last?.id
+
         VStack(spacing: 0) {
             HStack {
                 Label("RAM 현황", systemImage: "memorychip")
@@ -685,7 +725,7 @@ struct MemoryHUD: View {
 
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(sortedProcesses) { item in
+                            ForEach(processes) { item in
                                 HStack(spacing: PixelTheme.spaceS) {
                                     if let url = item.url {
                                         Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
@@ -707,7 +747,7 @@ struct MemoryHUD: View {
                                 .padding(.vertical, PixelTheme.spaceS)
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel("\(item.name), RAM \((item.memoryBytes ?? 0).fileSize)")
-                                if item.id != sortedProcesses.last?.id {
+                                if item.id != lastProcessID {
                                     Rectangle().fill(PixelTheme.blue.opacity(PixelTheme.trackAlpha)).frame(height: PixelTheme.hairline)
                                 }
                             }
@@ -817,12 +857,21 @@ struct ReviewPanel: View {
                 ContentUnavailableView("항목 없음", systemImage: "checkmark.circle", description: Text("정리할 항목이 없습니다"))
                 Spacer()
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(items) { item in
-                            itemRow(item)
-                            if item.id != items.last?.id {
-                                Rectangle().fill(PixelTheme.blue.opacity(PixelTheme.trackAlpha)).frame(height: PixelTheme.line).padding(.leading, PixelTheme.dividerIndent)
+                VStack(spacing: 0) {
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(PixelTheme.detail)
+                            .foregroundStyle(PixelTheme.red)
+                            .padding(PixelTheme.spaceS)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(items) { item in
+                                itemRow(item)
+                                if item.id != items.last?.id {
+                                    Rectangle().fill(PixelTheme.blue.opacity(PixelTheme.trackAlpha)).frame(height: PixelTheme.line).padding(.leading, PixelTheme.dividerIndent)
+                                }
                             }
                         }
                     }

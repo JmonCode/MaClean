@@ -54,6 +54,9 @@ enum Scanner {
 
     static func scanDisk(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ScanResult {
         var errors: [ItemKind: String] = [:]
+        func record(_ message: String, for kind: ItemKind) {
+            errors[kind] = errors[kind].map { "\($0) · \(message)" } ?? message
+        }
         var junk: [CleanupItem] = []
         for (relative, name, isRoutine) in junkLocations {
             let url = home.appendingPathComponent(relative, isDirectory: true)
@@ -66,7 +69,7 @@ enum Scanner {
                     symbol: isRoutine ? "doc.badge.clock" : "trash"
                 ))
             } catch {
-                errors[.junk] = error.localizedDescription
+                record("\(name): \(error.localizedDescription)", for: .junk)
             }
         }
 
@@ -84,38 +87,43 @@ enum Scanner {
                 )
                 applicationURLs += urls.filter { $0.pathExtension == "app" }
             } catch {
-                errors[.application] = error.localizedDescription
+                record("\(root.path): \(error.localizedDescription)", for: .application)
             }
         }
+        let vendorCaches = vendorCacheDirectories(home: home)
         let relatedFiles = Dictionary(uniqueKeysWithValues: applicationURLs.map {
-            ($0.standardizedFileURL.path, relatedApplicationFiles(for: $0, home: home))
+            ($0.standardizedFileURL.path, relatedApplicationFiles(for: $0, home: home, vendorCaches: vendorCaches))
         })
         let recreatableFiles = Dictionary(uniqueKeysWithValues: applicationURLs.map {
-            ($0.standardizedFileURL.path, recreatableApplicationFiles(for: $0, home: home))
+            ($0.standardizedFileURL.path, recreatableApplicationFiles(for: $0, home: home, vendorCaches: vendorCaches))
         })
         var applicationSizes: [String: Int64] = [:]
         do {
             applicationSizes = try directorySizes(at: applicationURLs, timeout: 20)
         } catch {
-            errors[.application] = error.localizedDescription
+            record("앱 크기: \(error.localizedDescription)", for: .application)
         }
-        if let relatedSizes = try? directorySizes(at: relatedFiles.values.flatMap { $0 }, timeout: 10) {
+        do {
+            let relatedSizes = try directorySizes(at: relatedFiles.values.flatMap { $0 }, timeout: 10)
             applicationSizes.merge(relatedSizes) { _, related in related }
+        } catch {
+            record("관련 파일 크기: \(error.localizedDescription)", for: .application)
         }
         var applications = applicationURLs.map { url in
-            CleanupItem(
+            let files = [url] + (relatedFiles[url.standardizedFileURL.path] ?? [])
+            let sizes = files.compactMap { applicationSizes[$0.standardizedFileURL.path] }
+            return CleanupItem(
                 id: "app:\(url.path)", kind: .application,
                 name: url.deletingPathExtension().lastPathComponent,
                 detail: url.deletingLastPathComponent().path,
-                size: ([url] + (relatedFiles[url.standardizedFileURL.path] ?? []))
-                    .compactMap { applicationSizes[$0.standardizedFileURL.path] }
-                    .reduce(0, +), url: url,
+                size: sizes.count == files.count ? sizes.reduce(0, +) : nil, url: url,
                 processIdentifier: nil, memoryBytes: nil, symbol: "app"
             )
         }
         applications.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let applicationCacheSizes = recreatableFiles.mapValues { files in
-            files.compactMap { applicationSizes[$0.standardizedFileURL.path] }.reduce(0, +)
+        let applicationCacheSizes = recreatableFiles.reduce(into: [String: Int64]()) { result, entry in
+            let sizes = entry.value.compactMap { applicationSizes[$0.standardizedFileURL.path] }
+            if sizes.count == entry.value.count { result[entry.key] = sizes.reduce(0, +) }
         }
 
         return ScanResult(
@@ -127,9 +135,11 @@ enum Scanner {
     }
 
     @MainActor
-    static func runningApplications(applicationCacheSizes: [String: Int64] = [:]) -> [CleanupItem] {
+    static func runningApplications(
+        applicationCacheSizes: [String: Int64] = [:],
+        usage: [pid_t: ProcessUsage]
+    ) -> [CleanupItem] {
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let usage = processUsageByPID()
         return NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && $0.processIdentifier != ownPID }
             .map { app in
@@ -177,7 +187,8 @@ enum Scanner {
 
     static func relatedApplicationFiles(
         for application: URL,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        vendorCaches: [String: URL]? = nil
     ) -> [URL] {
         let fileManager = FileManager.default
         let library = home.appendingPathComponent("Library", isDirectory: true)
@@ -208,7 +219,7 @@ enum Scanner {
                 }
             }
         }
-        if let vendorCache = vendorCacheURL(for: application, home: home) {
+        if let vendorCache = vendorCacheURL(for: application, home: home, vendorCaches: vendorCaches) {
             candidates.append(vendorCache)
         }
         let libraryPrefix = library.standardizedFileURL.path + "/"
@@ -218,7 +229,8 @@ enum Scanner {
 
     static func recreatableApplicationFiles(
         for application: URL,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        vendorCaches: [String: URL]? = nil
     ) -> [URL] {
         let fileManager = FileManager.default
         let library = home.appendingPathComponent("Library", isDirectory: true)
@@ -236,7 +248,7 @@ enum Scanner {
                 library.appendingPathComponent("Saved Application State/\(bundleIdentifier).savedState")
             ]
         }
-        if let vendorCache = vendorCacheURL(for: application, home: home) {
+        if let vendorCache = vendorCacheURL(for: application, home: home, vendorCaches: vendorCaches) {
             candidates.append(vendorCache)
         }
         let libraryPrefix = library.standardizedFileURL.path + "/"
@@ -244,7 +256,23 @@ enum Scanner {
             .filter { $0.standardizedFileURL.path.hasPrefix(libraryPrefix) && fileManager.fileExists(atPath: $0.path) }
     }
 
-    private static func vendorCacheURL(for application: URL, home: URL) -> URL? {
+    private static func vendorCacheDirectories(home: URL) -> [String: URL] {
+        let cacheRoot = home.appendingPathComponent("Library/Caches", isDirectory: true)
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: cacheRoot,
+            includingPropertiesForKeys: nil
+        )) ?? []
+        return urls.reduce(into: [:]) { result, url in
+            let key = url.lastPathComponent.folding(options: .caseInsensitive, locale: nil)
+            if result[key] == nil { result[key] = url }
+        }
+    }
+
+    private static func vendorCacheURL(
+        for application: URL,
+        home: URL,
+        vendorCaches: [String: URL]? = nil
+    ) -> URL? {
         guard let bundle = Bundle(url: application),
               let bundleIdentifier = bundle.bundleIdentifier,
               let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String else { return nil }
@@ -253,11 +281,8 @@ enum Scanner {
               !bundleName.isEmpty,
               bundleName == URL(fileURLWithPath: bundleName).lastPathComponent else { return nil }
         let vendorName = String(identifiers[identifiers.count - 2])
-        let cacheRoot = home.appendingPathComponent("Library/Caches", isDirectory: true)
-        guard let vendor = try? FileManager.default.contentsOfDirectory(
-            at: cacheRoot,
-            includingPropertiesForKeys: nil
-        ).first(where: { $0.lastPathComponent.caseInsensitiveCompare(vendorName) == .orderedSame }) else { return nil }
+        let key = vendorName.folding(options: .caseInsensitive, locale: nil)
+        guard let vendor = (vendorCaches ?? vendorCacheDirectories(home: home))[key] else { return nil }
         let candidate = vendor.appendingPathComponent(bundleName, isDirectory: true)
         guard candidate.standardizedFileURL.deletingLastPathComponent() == vendor.standardizedFileURL else { return nil }
         return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
@@ -375,6 +400,7 @@ enum Scanner {
         }
 
         let data = output.fileHandleForReading.readDataToEndOfFile()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
         let text = String(data: data, encoding: .utf8) ?? ""
         var sizes: [String: Int64] = [:]
         for line in text.split(separator: "\n") {
@@ -467,7 +493,12 @@ enum Cleaner {
                     if let bundleIdentifier = Bundle(url: url)?.bundleIdentifier {
                         NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).forEach { $0.terminate() }
                     }
-                    for candidate in relatedFiles + [url] {
+                    do { try trash(url) }
+                    catch {
+                        errors.append(cleanupFailure(for: item.name, error: error))
+                        continue
+                    }
+                    for candidate in relatedFiles {
                         do { try trash(candidate) }
                         catch { errors.append(cleanupFailure(for: item.name, error: error)) }
                     }
@@ -547,6 +578,13 @@ enum SelfCheck {
         guard (appWithRelated.size ?? 0) > (applicationItem?.size ?? 0) else {
             throw NSError(domain: "MaCleanSelfCheck", code: 6)
         }
+        var rejectedPartialSizes = false
+        do {
+            _ = try Scanner.directorySizes(at: [application, home.appendingPathComponent("Missing.app")], timeout: 10)
+        } catch {
+            rejectedPartialSizes = true
+        }
+        guard rejectedPartialSizes else { throw NSError(domain: "MaCleanSelfCheck", code: 16) }
         let appSupport = home.appendingPathComponent("Library/Application Support/com.example.Sample", isDirectory: true)
         let log = home.appendingPathComponent("Library/Logs/com.example.Sample", isDirectory: true)
         let preference = home.appendingPathComponent("Library/Preferences/com.example.Sample.plist")
@@ -570,6 +608,29 @@ enum SelfCheck {
         try unsafePlist.write(to: unsafeContents.appendingPathComponent("Info.plist"))
         guard !Scanner.recreatableApplicationFiles(for: unsafeApplication, home: home).contains(lookalike) else {
             throw NSError(domain: "MaCleanSelfCheck", code: 14)
+        }
+        let bundleMoveErrors = Cleaner.clean(
+            [appWithRelated],
+            home: home,
+            trash: { url in
+                if url.standardizedFileURL.path == application.standardizedFileURL.path {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                try FileManager.default.removeItem(at: url)
+            }
+        )
+        guard !bundleMoveErrors.isEmpty,
+              FileManager.default.fileExists(atPath: application.path),
+              FileManager.default.fileExists(atPath: related.path),
+              FileManager.default.fileExists(atPath: vendorCache.path),
+              FileManager.default.fileExists(atPath: appSupport.path) else {
+            throw NSError(
+                domain: "MaCleanSelfCheck",
+                code: 15,
+                userInfo: [NSLocalizedDescriptionKey: [application, related, vendorCache, appSupport]
+                    .map { "\($0.lastPathComponent)=\(FileManager.default.fileExists(atPath: $0.path))" }
+                    .joined(separator: ", ")]
+            )
         }
         let processItem = CleanupItem(
             id: "process:sample", kind: .process, name: "Sample", detail: "",

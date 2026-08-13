@@ -27,7 +27,6 @@ All custom colors live in `PixelTheme`; views never define local color values.
 | Sky light | `skyLight` | `#9BEAFA` | Clouds and selected row tint |
 | Pastel hill | `lavender` | `#B68AF2` | Distant stepped scenery |
 | Pastel field | `mint` | `#86D8AF` | Near scenery and mascot harmony |
-| Highlight | `cream` | `#FFF2D8` | Clouds and sparkle pickups |
 | Panel | `paper` | `#F4FBFF` | HUD body |
 | Panel shadow | `shadow` | `#202765` | Pixel-offset elevation |
 | Action | `blue` | `#2675D8` | Active controls and rails |
@@ -47,10 +46,10 @@ All custom colors live in `PixelTheme`; views never define local color values.
 ## 4. Spacing & Layout
 
 - Base pixel unit: 4 pt. Tokens: 4, 8, 12, 16, 20, 24, and 32 pt.
-- Window minimum: 960 x 620 pt; preferred: 1180 x 760 pt.
+- Window minimum: 720 x 620 pt; preferred: 1180 x 760 pt.
 - Shell: 12 pt indigo console frame, 4 pt cyan inner rail, and an 18 pt game-field inset.
 - Game field: vertical stack with compact score HUD, three equal floating panels, and a bottom action bar over a pixel landscape.
-- At narrow widths the three columns scroll horizontally rather than compressing rows below readable width.
+- Above 960 pt the three review panels remain side by side. At 960 pt and below, a keyboard-reachable category switch shows one full-width panel at a time rather than compressing rows.
 
 ## 5. Components
 
@@ -88,6 +87,7 @@ All custom colors live in `PixelTheme`; views never define local color values.
 ### Review Panel
 - Structure: raised blue HUD title bar, light body, scrollable rows, and compact count footer.
 - Variants: `정크 정리`, `프로세스 정리`, `앱 삭제`. Each panel owns its selection count, confirmation, and execution button; there is no shared destructive action across categories.
+- Compact layout: the same panel instance is selected through a native segmented category switch; switching categories never clears selections.
 - States: loading, populated, empty, permission error.
 - Accessibility: native toggles expose selection; app icons are decorative; rows keep a 32 pt minimum hit height.
 
@@ -138,5 +138,4 @@ All custom colors live in `PixelTheme`; views never define local color values.
 
 | Item | Location | Why accepted | Owner / Exit |
 |---|---|---|---|
-| Three-column layout requires a wide window | Main workspace | A desktop-only utility benefits from simultaneous comparison | Replace with adaptive tabs if a compact-window requirement appears |
 | Shared/vendor and system-wide leftovers are excluded | Installed apps | Inferring ownership from partial names can delete another app's data; `/Library` may require elevated privileges | Add signed per-app manifests only when broader cleanup is explicitly requested |

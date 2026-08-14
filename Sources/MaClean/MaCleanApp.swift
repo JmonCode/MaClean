@@ -393,22 +393,22 @@ struct ContentView: View {
         } message: {
             Text(confirmationMessage)
         }
-        .confirmationDialog(
+        .alert(
             "\(storageCleanupTarget?.name ?? "앱")의 캐시를 정리할까요?",
             isPresented: Binding(
                 get: { storageCleanupTarget != nil },
                 set: { if !$0 { storageCleanupTarget = nil } }
-            ),
-            titleVisibility: .visible
+            )
         ) {
-            Button("캐시 정리", role: .destructive) {
+            Button("캐시 정리") {
                 guard let item = storageCleanupTarget else { return }
                 storageCleanupTarget = nil
                 model.cleanStorage(for: item)
             }
+            .keyboardShortcut(.defaultAction)
             Button("취소", role: .cancel) { storageCleanupTarget = nil }
         } message: {
-            Text("앱에 종료를 요청한 뒤 캐시·로그·웹 임시 파일만 휴지통으로 이동합니다. 앱, 설정, 계정, 사용자 데이터는 유지됩니다.")
+            Text("앱에 종료를 요청합니다.\n전용 캐시만 휴지통으로 이동합니다.\n로그인·웹 데이터·설정은 유지됩니다.")
         }
         .sheet(isPresented: $showingMemory) {
             MemoryHUD(model: model)

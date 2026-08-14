@@ -235,18 +235,9 @@ enum Scanner {
         let fileManager = FileManager.default
         let library = home.appendingPathComponent("Library", isDirectory: true)
         let appName = application.deletingPathExtension().lastPathComponent
-        var candidates = [
-            library.appendingPathComponent("Caches/\(appName)"),
-            library.appendingPathComponent("Logs/\(appName)")
-        ]
+        var candidates = [library.appendingPathComponent("Caches/\(appName)")]
         if let bundleIdentifier = Bundle(url: application)?.bundleIdentifier, !bundleIdentifier.isEmpty {
-            candidates += [
-                library.appendingPathComponent("Caches/\(bundleIdentifier)"),
-                library.appendingPathComponent("Logs/\(bundleIdentifier)"),
-                library.appendingPathComponent("HTTPStorages/\(bundleIdentifier)"),
-                library.appendingPathComponent("WebKit/\(bundleIdentifier)"),
-                library.appendingPathComponent("Saved Application State/\(bundleIdentifier).savedState")
-            ]
+            candidates.append(library.appendingPathComponent("Caches/\(bundleIdentifier)"))
         }
         if let vendorCache = vendorCacheURL(for: application, home: home, vendorCaches: vendorCaches) {
             candidates.append(vendorCache)
@@ -587,12 +578,21 @@ enum SelfCheck {
         guard rejectedPartialSizes else { throw NSError(domain: "MaCleanSelfCheck", code: 16) }
         let appSupport = home.appendingPathComponent("Library/Application Support/com.example.Sample", isDirectory: true)
         let log = home.appendingPathComponent("Library/Logs/com.example.Sample", isDirectory: true)
+        let httpStorage = home.appendingPathComponent("Library/HTTPStorages/com.example.Sample", isDirectory: true)
+        let webKit = home.appendingPathComponent("Library/WebKit/com.example.Sample", isDirectory: true)
+        let savedState = home.appendingPathComponent("Library/Saved Application State/com.example.Sample.savedState", isDirectory: true)
         let preference = home.appendingPathComponent("Library/Preferences/com.example.Sample.plist")
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: log, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: httpStorage, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: webKit, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: savedState, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: preference.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(repeating: 1, count: 1024).write(to: appSupport.appendingPathComponent("user.db"))
         try Data(repeating: 1, count: 1024).write(to: log.appendingPathComponent("debug.log"))
+        try Data(repeating: 1, count: 1024).write(to: httpStorage.appendingPathComponent("Cookies.binarycookies"))
+        try Data(repeating: 1, count: 1024).write(to: webKit.appendingPathComponent("LocalStorage"))
+        try Data(repeating: 1, count: 1024).write(to: savedState.appendingPathComponent("windows.plist"))
         try Data(repeating: 1, count: 128).write(to: preference)
         let unsafeApplication = home.appendingPathComponent("Applications/Unsafe.app", isDirectory: true)
         let unsafeContents = unsafeApplication.appendingPathComponent("Contents", isDirectory: true)
@@ -644,7 +644,10 @@ enum SelfCheck {
         guard storageErrors.isEmpty,
               !FileManager.default.fileExists(atPath: related.path),
               !FileManager.default.fileExists(atPath: vendorCache.path),
-              !FileManager.default.fileExists(atPath: log.path),
+              FileManager.default.fileExists(atPath: log.path),
+              FileManager.default.fileExists(atPath: httpStorage.path),
+              FileManager.default.fileExists(atPath: webKit.path),
+              FileManager.default.fileExists(atPath: savedState.path),
               FileManager.default.fileExists(atPath: application.path),
               FileManager.default.fileExists(atPath: appSupport.path),
               FileManager.default.fileExists(atPath: preference.path),

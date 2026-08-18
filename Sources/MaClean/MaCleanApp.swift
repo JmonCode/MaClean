@@ -484,7 +484,7 @@ struct ContentView: View {
         switch confirmingKind {
         case .junk: "선택한 캐시와 로그 파일을 즉시 삭제합니다. macOS가 보호하는 파일은 건너뜁니다."
         case .process: "선택한 앱에 종료를 요청합니다. 앱과 관련 파일은 삭제하지 않으며, 저장하지 않은 작업은 사라질 수 있습니다."
-        case .application: "선택한 앱과 식별된 관련 파일을 휴지통으로 이동합니다. 휴지통을 비우기 전에는 복구할 수 있습니다."
+        case .application: "선택한 앱만 휴지통으로 이동합니다.\n설정과 사용자 데이터는 유지됩니다.\n휴지통을 비우기 전까지 복구 가능합니다."
         case nil: ""
         }
     }
@@ -538,13 +538,21 @@ struct ContentView: View {
                 .frame(width: PixelTheme.metricWidth, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: PixelTheme.spaceS) {
-                    SystemMeter(
-                        title: "CPU",
-                        accessibilityTitle: "CPU 사용량",
-                        value: String(format: "%.1f%% / 100%%", model.systemUsage.cpuPercent),
-                        fraction: model.systemUsage.cpuPercent / 100,
-                        color: PixelTheme.blue
-                    )
+                    HStack(spacing: PixelTheme.spaceS) {
+                        SystemMeter(
+                            title: "CPU",
+                            accessibilityTitle: "CPU 사용량",
+                            value: String(format: "%.1f%% / 100%%", model.systemUsage.cpuPercent),
+                            fraction: model.systemUsage.cpuPercent / 100,
+                            color: PixelTheme.blue
+                        )
+                        Text("상세")
+                            .font(PixelTheme.body)
+                            .padding(.horizontal, PixelTheme.spaceM)
+                            .padding(.vertical, PixelTheme.spaceS)
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
                     HStack(spacing: PixelTheme.spaceS) {
                         SystemMeter(
                             title: "RAM",

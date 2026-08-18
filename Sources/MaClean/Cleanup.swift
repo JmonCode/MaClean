@@ -102,38 +102,36 @@ enum Scanner {
             }
         }
         let vendorCaches = vendorCacheDirectories(home: home)
-        let relatedFiles = Dictionary(uniqueKeysWithValues: applicationURLs.map {
-            ($0.standardizedFileURL.path, relatedApplicationFiles(for: $0, home: home, vendorCaches: vendorCaches))
-        })
         let recreatableFiles = Dictionary(uniqueKeysWithValues: applicationURLs.map {
             ($0.standardizedFileURL.path, recreatableApplicationFiles(for: $0, home: home, vendorCaches: vendorCaches))
         })
         var applicationSizes: [String: Int64] = [:]
+        var applicationCacheFileSizes: [String: Int64] = [:]
         do {
             applicationSizes = try directorySizes(at: applicationURLs, timeout: 20)
         } catch {
             record(error, label: "앱 크기", for: .application)
         }
         do {
-            let relatedSizes = try directorySizes(at: relatedFiles.values.flatMap { $0 }, timeout: 10)
-            applicationSizes.merge(relatedSizes) { _, related in related }
+            applicationCacheFileSizes = try directorySizes(
+                at: recreatableFiles.values.flatMap { $0 },
+                timeout: 10
+            )
         } catch {
-            record(error, label: "관련 파일 크기", for: .application)
+            record(error, label: "앱 캐시 크기", for: .application)
         }
         var applications = applicationURLs.map { url in
-            let files = [url] + (relatedFiles[url.standardizedFileURL.path] ?? [])
-            let sizes = files.compactMap { applicationSizes[$0.standardizedFileURL.path] }
             return CleanupItem(
                 id: "app:\(url.path)", kind: .application,
                 name: url.deletingPathExtension().lastPathComponent,
                 detail: url.deletingLastPathComponent().path,
-                size: sizes.count == files.count ? sizes.reduce(0, +) : nil, url: url,
+                size: applicationSizes[url.standardizedFileURL.path], url: url,
                 processIdentifier: nil, memoryBytes: nil, symbol: "app"
             )
         }
         applications.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let applicationCacheSizes = recreatableFiles.reduce(into: [String: Int64]()) { result, entry in
-            let sizes = entry.value.compactMap { applicationSizes[$0.standardizedFileURL.path] }
+            let sizes = entry.value.compactMap { applicationCacheFileSizes[$0.standardizedFileURL.path] }
             if sizes.count == entry.value.count { result[entry.key] = sizes.reduce(0, +) }
         }
 
@@ -195,48 +193,6 @@ enum Scanner {
                   let residentKilobytes = Int64(fields[2]) else { return }
             result[pid] = ProcessUsage(cpuPercent: cpu, memoryBytes: residentKilobytes * 1024)
         }
-    }
-
-    static func relatedApplicationFiles(
-        for application: URL,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        vendorCaches: [String: URL]? = nil
-    ) -> [URL] {
-        let fileManager = FileManager.default
-        let library = home.appendingPathComponent("Library", isDirectory: true)
-        let appName = application.deletingPathExtension().lastPathComponent
-        let bundleIdentifier = Bundle(url: application)?.bundleIdentifier
-        var candidates = [
-            library.appendingPathComponent("Application Support/\(appName)"),
-            library.appendingPathComponent("Caches/\(appName)"),
-            library.appendingPathComponent("Logs/\(appName)")
-        ]
-        if let bundleIdentifier, !bundleIdentifier.isEmpty {
-            candidates += [
-                library.appendingPathComponent("Application Support/\(bundleIdentifier)"),
-                library.appendingPathComponent("Caches/\(bundleIdentifier)"),
-                library.appendingPathComponent("Containers/\(bundleIdentifier)"),
-                library.appendingPathComponent("HTTPStorages/\(bundleIdentifier)"),
-                library.appendingPathComponent("WebKit/\(bundleIdentifier)"),
-                library.appendingPathComponent("Saved Application State/\(bundleIdentifier).savedState"),
-                library.appendingPathComponent("Preferences/\(bundleIdentifier).plist"),
-                library.appendingPathComponent("Cookies/\(bundleIdentifier).binarycookies"),
-                library.appendingPathComponent("Logs/\(bundleIdentifier)"),
-                library.appendingPathComponent("Application Scripts/\(bundleIdentifier)")
-            ]
-            let byHost = library.appendingPathComponent("Preferences/ByHost", isDirectory: true)
-            if let files = try? fileManager.contentsOfDirectory(at: byHost, includingPropertiesForKeys: nil) {
-                candidates += files.filter {
-                    $0.lastPathComponent.hasPrefix("\(bundleIdentifier).") && $0.pathExtension == "plist"
-                }
-            }
-        }
-        if let vendorCache = vendorCacheURL(for: application, home: home, vendorCaches: vendorCaches) {
-            candidates.append(vendorCache)
-        }
-        let libraryPrefix = library.standardizedFileURL.path + "/"
-        return Array(Dictionary(grouping: candidates, by: \.standardizedFileURL.path).values.compactMap(\.first))
-            .filter { $0.standardizedFileURL.path.hasPrefix(libraryPrefix) && fileManager.fileExists(atPath: $0.path) }
     }
 
     static func recreatableApplicationFiles(
@@ -505,6 +461,11 @@ enum Cleaner {
                         errors.append("\(item.name): 안전 경로가 아닙니다")
                         continue
                     }
+                    let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard values.isDirectory == true, values.isSymbolicLink != true else {
+                        errors.append("\(item.name): 안전 경로가 아닙니다")
+                        continue
+                    }
                     for child in try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
                         do { try FileManager.default.removeItem(at: child) }
                         catch { errors.append(cleanupFailure(for: item.name, error: error)) }
@@ -520,7 +481,6 @@ enum Cleaner {
                         errors.append("\(item.name): 응용 프로그램 폴더 밖의 항목입니다")
                         continue
                     }
-                    let relatedFiles = Scanner.relatedApplicationFiles(for: url, home: home)
                     if let bundleIdentifier = Bundle(url: url)?.bundleIdentifier {
                         NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).forEach { $0.terminate() }
                     }
@@ -528,10 +488,6 @@ enum Cleaner {
                     catch {
                         errors.append(cleanupFailure(for: item.name, error: error))
                         continue
-                    }
-                    for candidate in relatedFiles {
-                        do { try trash(candidate) }
-                        catch { errors.append(cleanupFailure(for: item.name, error: error)) }
                     }
                 case .process:
                     guard let pid = item.processIdentifier,
@@ -600,14 +556,6 @@ enum SelfCheck {
         }
         guard relatedScan.applicationCacheSizes[applicationPath] == 8192 else {
             throw NSError(domain: "MaCleanSelfCheck", code: 12)
-        }
-        let foundRelated = Scanner.relatedApplicationFiles(for: application, home: home)
-        guard Set(foundRelated.map(\.standardizedFileURL.path))
-                == Set([related, vendorCache].map(\.standardizedFileURL.path)) else {
-            throw NSError(domain: "MaCleanSelfCheck", code: 5, userInfo: [NSLocalizedDescriptionKey: foundRelated.map(\.path).joined(separator: ", ")])
-        }
-        guard (appWithRelated.size ?? 0) > (applicationItem?.size ?? 0) else {
-            throw NSError(domain: "MaCleanSelfCheck", code: 6)
         }
         var rejectedPartialSizes = false
         do {
@@ -752,7 +700,7 @@ enum SelfCheck {
             throw NSError(domain: "MaCleanSelfCheck", code: 7, userInfo: [NSLocalizedDescriptionKey: applicationErrors.joined(separator: ", ")])
         }
         guard !FileManager.default.fileExists(atPath: application.path),
-              !FileManager.default.fileExists(atPath: related.path),
+              FileManager.default.fileExists(atPath: related.path),
               FileManager.default.fileExists(atPath: lookalike.path) else {
             throw NSError(domain: "MaCleanSelfCheck", code: 8)
         }
@@ -764,6 +712,61 @@ enum SelfCheck {
         guard !Cleaner.clean([outside], home: home).isEmpty,
               FileManager.default.fileExists(atPath: home.path) else {
             throw NSError(domain: "MaCleanSelfCheck", code: 2)
+        }
+
+        let linkedTrashTarget = home.appendingPathComponent("LinkedTrashTarget", isDirectory: true)
+        let linkedTrash = home.appendingPathComponent(".Trash", isDirectory: true)
+        let linkedTrashSentinel = linkedTrashTarget.appendingPathComponent("keep.txt")
+        try FileManager.default.createDirectory(at: linkedTrashTarget, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: linkedTrashSentinel)
+        try FileManager.default.createSymbolicLink(at: linkedTrash, withDestinationURL: linkedTrashTarget)
+        let linkedTrashItem = CleanupItem(
+            id: "junk:linked-trash", kind: .junk, name: "휴지통", detail: "", size: 4,
+            url: linkedTrash, processIdentifier: nil, memoryBytes: nil, symbol: "trash"
+        )
+        let linkedTrashErrors = Cleaner.clean([linkedTrashItem], home: home)
+        guard linkedTrashErrors == ["휴지통: 안전 경로가 아닙니다"],
+              FileManager.default.fileExists(atPath: linkedTrashSentinel.path) else {
+            throw NSError(
+                domain: "MaCleanSelfCheck",
+                code: 18,
+                userInfo: [NSLocalizedDescriptionKey: "symlinked junk root was not rejected: \(linkedTrashErrors)"]
+            )
+        }
+
+        let forgedApplication = home.appendingPathComponent("Applications/Impostor.app", isDirectory: true)
+        let forgedContents = forgedApplication.appendingPathComponent("Contents", isDirectory: true)
+        let victimSupport = home.appendingPathComponent("Library/Application Support/com.example.Victim", isDirectory: true)
+        let victimCache = home.appendingPathComponent("Library/Caches/com.example.Victim", isDirectory: true)
+        try FileManager.default.createDirectory(at: forgedContents, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: victimSupport, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: victimCache, withIntermediateDirectories: true)
+        let forgedPlist = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "CFBundleIdentifier": "com.example.Victim",
+                "CFBundleName": "Victim"
+            ],
+            format: .xml,
+            options: 0
+        )
+        try forgedPlist.write(to: forgedContents.appendingPathComponent("Info.plist"))
+        let forgedItem = CleanupItem(
+            id: "app:impostor", kind: .application, name: "Impostor", detail: "", size: 0,
+            url: forgedApplication, processIdentifier: nil, memoryBytes: nil, symbol: "app"
+        )
+        var forgedTrashAttempts: [URL] = []
+        let forgedErrors = Cleaner.clean(
+            [forgedItem],
+            home: home,
+            trash: { forgedTrashAttempts.append($0.standardizedFileURL) }
+        )
+        guard forgedErrors.isEmpty,
+              forgedTrashAttempts == [forgedApplication.standardizedFileURL] else {
+            throw NSError(
+                domain: "MaCleanSelfCheck",
+                code: 19,
+                userInfo: [NSLocalizedDescriptionKey: "forged app metadata selected unrelated user data"]
+            )
         }
 
         let usage = Scanner.systemUsage(previousCPU: Scanner.cpuTicks()).usage

@@ -94,15 +94,15 @@ All custom colors live in `PixelTheme`; views never define local color values.
 ### Review Row
 - Structure: semantic Toggle rendered as a 16 pt pixel checkbox, icon tile, name, detail, trailing size. Running and installed apps use their real macOS bundle icon; junk uses the existing semantic system symbol.
 - Running apps: the `프로세스 정리` list, current CPU usage, and resident memory refresh every two seconds; the internal PID is never presented to the user. Its panel action only requests process termination and warns about unsaved work. The labeled trailing `캐시` value is the latest measured size of the exact recreatable files targeted by `앱 캐시 정리`; it is recalculated after cleanup and does not include the app bundle or user data. The compact button requests app termination, then moves only exact app-name/bundle-ID matches and a validated vendor match in the user's `Caches` folder to Trash. It preserves `Logs`, `HTTPStorages`, `WebKit`, `Saved Application State`, Application Support, Containers, Preferences, Cookies, and Application Scripts so login, website data, settings, and user data remain intact.
-- Installed apps: the labeled trailing `저장` value includes the recursive `.app` bundle and safely identifiable related user-library files; the total contributes to reclaimable-space totals when selected.
+- Installed apps: the labeled trailing `저장` value includes only the recursive `.app` bundle; the total contributes to reclaimable-space totals when selected. User-library settings and data remain untouched because bundle metadata alone cannot prove ownership.
 - States: selected/unselected, enabled/disabled. Installed apps are unselected by default.
 - Motion: none beyond native control feedback.
 
 ### Category Actions
 - Structure: each review panel has its own pixel button: orange `정크 삭제`, yellow `프로세스 종료`, and red `앱 삭제`. No global cleanup button mixes these outcomes.
 - States: each button is disabled with no selection in that panel or while working; a category-specific confirmation appears before execution.
-- Accessibility: every confirmation names the action and consequence. Junk files are deleted immediately, processes are only asked to terminate, and apps plus identified related files move to Trash.
-- App deletion: moves the `.app` bundle plus exact bundle-ID/app-name matches from user `Application Support`, `Caches`, `Containers`, `HTTPStorages`, `WebKit`, `Saved Application State`, `Preferences`, `Cookies`, `Logs`, and `Application Scripts` to Trash. Similar names, group containers, shared vendor folders, and system-wide `/Library` files are excluded.
+- Accessibility: every confirmation names the action and consequence. Junk files are deleted immediately, processes are only asked to terminate, and only selected `.app` bundles move to Trash.
+- App deletion: moves only the selected `.app` bundle to Trash. User `Application Support`, `Caches`, `Containers`, `HTTPStorages`, `WebKit`, `Saved Application State`, `Preferences`, `Cookies`, `Logs`, and `Application Scripts` remain because bundle metadata alone cannot prove ownership.
 
 ### Pixel Scenery
 - Structure: code-native broad lavender/mint hills and one restrained two-color ground rail visible only behind the content stack. There is no dedicated scenery strip between the summary and panels.

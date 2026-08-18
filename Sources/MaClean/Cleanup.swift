@@ -23,6 +23,7 @@ struct ScanResult: Sendable {
     let applications: [CleanupItem]
     let applicationCacheSizes: [String: Int64]
     let errors: [ItemKind: String]
+    let needsFullDiskAccess: Bool
 }
 
 struct ProcessUsage: Sendable {
@@ -54,8 +55,18 @@ enum Scanner {
 
     static func scanDisk(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ScanResult {
         var errors: [ItemKind: String] = [:]
+        var needsFullDiskAccess = false
         func record(_ message: String, for kind: ItemKind) {
             errors[kind] = errors[kind].map { "\($0) · \(message)" } ?? message
+        }
+        func record(_ error: Error, label: String, for kind: ItemKind) {
+            if Cleaner.isFilePermissionError(error) {
+                needsFullDiskAccess = true
+                guard errors[kind]?.contains(Cleaner.protectedFileMessage) != true else { return }
+                record("\(label): \(Cleaner.protectedFileMessage)", for: kind)
+            } else {
+                record("\(label): \(error.localizedDescription)", for: kind)
+            }
         }
         var junk: [CleanupItem] = []
         for (relative, name, isRoutine) in junkLocations {
@@ -69,7 +80,7 @@ enum Scanner {
                     symbol: isRoutine ? "doc.badge.clock" : "trash"
                 ))
             } catch {
-                record("\(name): \(error.localizedDescription)", for: .junk)
+                record(error, label: name, for: .junk)
             }
         }
 
@@ -87,7 +98,7 @@ enum Scanner {
                 )
                 applicationURLs += urls.filter { $0.pathExtension == "app" }
             } catch {
-                record("\(root.path): \(error.localizedDescription)", for: .application)
+                record(error, label: root.path, for: .application)
             }
         }
         let vendorCaches = vendorCacheDirectories(home: home)
@@ -101,13 +112,13 @@ enum Scanner {
         do {
             applicationSizes = try directorySizes(at: applicationURLs, timeout: 20)
         } catch {
-            record("앱 크기: \(error.localizedDescription)", for: .application)
+            record(error, label: "앱 크기", for: .application)
         }
         do {
             let relatedSizes = try directorySizes(at: relatedFiles.values.flatMap { $0 }, timeout: 10)
             applicationSizes.merge(relatedSizes) { _, related in related }
         } catch {
-            record("관련 파일 크기: \(error.localizedDescription)", for: .application)
+            record(error, label: "관련 파일 크기", for: .application)
         }
         var applications = applicationURLs.map { url in
             let files = [url] + (relatedFiles[url.standardizedFileURL.path] ?? [])
@@ -130,7 +141,8 @@ enum Scanner {
             junk: junk,
             applications: applications,
             applicationCacheSizes: applicationCacheSizes,
-            errors: errors
+            errors: errors,
+            needsFullDiskAccess: needsFullDiskAccess
         )
     }
 
@@ -372,17 +384,31 @@ enum Scanner {
         guard !urls.isEmpty else { return [:] }
         let process = Process()
         let output = Pipe()
+        let errorOutput = Pipe()
+        let errorLock = NSLock()
+        var errorData = Data()
         let finished = DispatchSemaphore(value: 0)
         process.executableURL = URL(fileURLWithPath: "/usr/bin/du")
         process.arguments = ["-sk"] + urls.map(\.standardizedFileURL.path)
+        var environment = ProcessInfo.processInfo.environment
+        environment["LC_ALL"] = "C"
+        process.environment = environment
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errorOutput
+        errorOutput.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            errorLock.lock()
+            errorData.append(data)
+            errorLock.unlock()
+        }
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
 
         guard finished.wait(timeout: .now() + timeout) == .success else {
             process.terminate()
             kill(process.processIdentifier, SIGKILL)
+            errorOutput.fileHandleForReading.readabilityHandler = nil
             throw NSError(
                 domain: "MaClean.Scan",
                 code: 1,
@@ -391,7 +417,17 @@ enum Scanner {
         }
 
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
+        errorOutput.fileHandleForReading.readabilityHandler = nil
+        errorLock.lock()
+        errorData.append(errorOutput.fileHandleForReading.readDataToEndOfFile())
+        let errorText = String(data: errorData, encoding: .utf8) ?? ""
+        errorLock.unlock()
+        guard process.terminationStatus == 0 else {
+            if errorText.contains("Operation not permitted") || errorText.contains("Permission denied") {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            throw CocoaError(.fileReadUnknown)
+        }
         let text = String(data: data, encoding: .utf8) ?? ""
         var sizes: [String: Int64] = [:]
         for line in text.split(separator: "\n") {
@@ -408,13 +444,17 @@ enum Scanner {
 }
 
 enum Cleaner {
-    static let protectedFileMessage = "macOS가 보호하는 일부 파일은 건너뛰었습니다"
+    static let protectedFileMessage = "전체 디스크 접근 권한이 필요할 수 있습니다"
+
+    static func isFilePermissionError(_ error: Error) -> Bool {
+        let cocoaError = error as NSError
+        return cocoaError.domain == NSCocoaErrorDomain
+            && (cocoaError.code == CocoaError.Code.fileReadNoPermission.rawValue
+                || cocoaError.code == CocoaError.Code.fileWriteNoPermission.rawValue)
+    }
 
     static func cleanupFailure(for itemName: String, error: Error) -> String {
-        let cocoaError = error as NSError
-        if cocoaError.domain == NSCocoaErrorDomain,
-           cocoaError.code == CocoaError.Code.fileReadNoPermission.rawValue
-            || cocoaError.code == CocoaError.Code.fileWriteNoPermission.rawValue {
+        if isFilePermissionError(error) {
             return "\(itemName): \(protectedFileMessage)"
         }
         return "\(itemName): \(error.localizedDescription)"
@@ -576,6 +616,25 @@ enum SelfCheck {
             rejectedPartialSizes = true
         }
         guard rejectedPartialSizes else { throw NSError(domain: "MaCleanSelfCheck", code: 16) }
+        let protectedDirectory = home.appendingPathComponent("Protected", isDirectory: true)
+        try FileManager.default.createDirectory(at: protectedDirectory, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 64).write(to: protectedDirectory.appendingPathComponent("secret.bin"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: protectedDirectory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: protectedDirectory.path) }
+        do {
+            _ = try Scanner.directorySize(at: protectedDirectory)
+            throw NSError(domain: "MaCleanSelfCheck", code: 17)
+        } catch {
+            let cocoaError = error as NSError
+            guard cocoaError.domain == NSCocoaErrorDomain,
+                  cocoaError.code == CocoaError.Code.fileReadNoPermission.rawValue else {
+                throw NSError(
+                    domain: "MaCleanSelfCheck",
+                    code: 17,
+                    userInfo: [NSLocalizedDescriptionKey: "permission error was \(cocoaError.domain)/\(cocoaError.code)"]
+                )
+            }
+        }
         let appSupport = home.appendingPathComponent("Library/Application Support/com.example.Sample", isDirectory: true)
         let log = home.appendingPathComponent("Library/Logs/com.example.Sample", isDirectory: true)
         let httpStorage = home.appendingPathComponent("Library/HTTPStorages/com.example.Sample", isDirectory: true)
@@ -662,7 +721,7 @@ enum SelfCheck {
             for: "사용자 캐시",
             error: CocoaError(.fileWriteNoPermission)
         )
-        guard permissionMessage == "사용자 캐시: macOS가 보호하는 일부 파일은 건너뛰었습니다",
+        guard permissionMessage == "사용자 캐시: 전체 디스크 접근 권한이 필요할 수 있습니다",
               !permissionMessage.contains("familycircled1") else {
             throw NSError(domain: "MaCleanSelfCheck", code: 10)
         }
@@ -675,7 +734,7 @@ enum SelfCheck {
             trash: { _ in throw CocoaError(.fileWriteNoPermission) }
         )
         guard blockedErrors.count == 1,
-              blockedErrors[0] == "Sample: macOS가 보호하는 일부 파일은 건너뛰었습니다" else {
+              blockedErrors[0] == "Sample: 전체 디스크 접근 권한이 필요할 수 있습니다" else {
             throw NSError(
                 domain: "MaCleanSelfCheck",
                 code: 11,

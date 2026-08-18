@@ -46,6 +46,7 @@ final class CleanupModel: ObservableObject {
                     applicationCacheSizes: self.applicationCacheSizes,
                     usage: processUsage
                 )
+                self.needsFullDiskAccess = self.needsFullDiskAccess || result.needsFullDiskAccess
                 self.panelErrors = result.errors
                 self.isScanning = false
                 self.message = completionMessage ?? (result.errors.isEmpty
@@ -97,7 +98,7 @@ final class CleanupModel: ObservableObject {
                 self.scan(completionMessage: errors.isEmpty
                     ? "정리가 완료되었습니다"
                     : permissionBlocked && otherErrors.isEmpty
-                        ? "접근 가능한 캐시는 정리했습니다 · 보호된 캐시에는 전체 디스크 접근 권한이 필요합니다"
+                        ? "접근 가능한 캐시는 정리했습니다 · 보호된 캐시에는 전체 디스크 접근 권한이 필요할 수 있습니다"
                         : "일부 항목을 정리하지 못했습니다: \(otherErrors.joined(separator: " · "))")
             }
         }
@@ -116,7 +117,7 @@ final class CleanupModel: ObservableObject {
                 self.scan(completionMessage: errors.isEmpty
                     ? "\(item.name) 캐시 정리가 완료되었습니다"
                     : permissionBlocked && otherErrors.isEmpty
-                        ? "\(item.name)의 접근 가능한 캐시는 정리했습니다 · 전체 정리에는 전체 디스크 접근 권한이 필요합니다"
+                        ? "\(item.name)의 접근 가능한 캐시는 정리했습니다 · 전체 정리에는 전체 디스크 접근 권한이 필요할 수 있습니다"
                         : "캐시를 정리하지 못했습니다: \(otherErrors.joined(separator: " · "))")
             }
         }
@@ -562,7 +563,7 @@ struct ContentView: View {
                     }
                     Text(model.message)
                         .font(PixelTheme.status)
-                        .foregroundStyle(model.message.contains("못했습니다") ? PixelTheme.red : PixelTheme.text.opacity(PixelTheme.mutedAlpha))
+                        .foregroundStyle(PixelTheme.text)
                         .lineLimit(1)
                     if model.needsFullDiskAccess {
                         Button("권한 설정 열기") {
@@ -572,7 +573,7 @@ struct ContentView: View {
                         }
                         .font(PixelTheme.detail)
                         .buttonStyle(.plain)
-                        .foregroundStyle(PixelTheme.blue)
+                        .foregroundStyle(PixelTheme.ink)
                         .modifier(PixelFocusRing())
                         .accessibilityHint("전체 디스크 접근 설정을 엽니다")
                     }
@@ -861,7 +862,7 @@ struct ReviewPanel: View {
                     if let error {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .font(PixelTheme.detail)
-                            .foregroundStyle(PixelTheme.red)
+                            .foregroundStyle(PixelTheme.text)
                             .padding(PixelTheme.spaceS)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }

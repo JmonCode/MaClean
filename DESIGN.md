@@ -88,7 +88,7 @@ All custom colors live in `PixelTheme`; views never define local color values.
 - Structure: raised blue HUD title bar, light body, scrollable rows, and compact count footer.
 - Variants: `정크 정리`, `프로세스 정리`, `앱 삭제`. Each panel owns its selection count, confirmation, and execution button; there is no shared destructive action across categories.
 - Compact layout: the same panel instance is selected through a native segmented category switch; switching categories never clears selections.
-- States: loading, populated, empty, permission error.
+- States: loading, populated, empty, permission error. A protected-folder scan explains that Full Disk Access may be required and exposes the existing keyboard-reachable `권한 설정 열기` action in the summary band. Small warning and settings copy uses the high-contrast `text`/`ink` tokens; the warning icon and context carry supplemental semantics.
 - Accessibility: native toggles expose selection; app icons are decorative; rows keep a 32 pt minimum hit height.
 
 ### Review Row
